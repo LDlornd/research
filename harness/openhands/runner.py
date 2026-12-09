@@ -22,7 +22,8 @@ async def execute(*, instruction: str, model: dict,
                     skill_catalog: list[dict[str, str]] | None = None,
                     recorder=None, max_iterations: int = 500,
                     tool_timeout_sec: float = 120,
-                    max_output_chars: int = 20000) -> AgentResult:
+                    max_output_chars: int = 20000,
+                    system_message_suffix: str | None = None) -> AgentResult:
     """执行任务，不依赖数据集或评估上下文。
 
     tools 为显式指定的共用工具名称列表；传入 environment 可将环境工具
@@ -31,10 +32,10 @@ async def execute(*, instruction: str, model: dict,
     环境和记录器的生命周期由调用方管理。记录器在线程中使用同步 run API，
     默认流程使用 SDK 的 arun()。output_dir 启用原生事件和结果产物；
     timeout_sec=None 禁用智能体总时限，其覆盖值由公共入口解析。
-    系统提示词使用 SDK 默认值。
+    系统提示词保留 SDK 默认内容；system_message_suffix 可追加实验专用提示。
     """
     require_sampling(model, "max_output_tokens")
-    from openhands.sdk import Agent, Conversation, LLM
+    from openhands.sdk import Agent, AgentContext, Conversation, LLM
     from openhands.sdk.tool import Tool
     from tools.loader import ENVIRONMENT_TOOLS, load_tools
 
@@ -45,6 +46,9 @@ async def execute(*, instruction: str, model: dict,
     if (isinstance(tool_timeout_sec, bool) or not isinstance(tool_timeout_sec, (int, float))
             or not math.isfinite(tool_timeout_sec) or tool_timeout_sec <= 0):
         raise ValueError("tool_timeout_sec 必须为有限正数")
+    if system_message_suffix is not None and (
+            not isinstance(system_message_suffix, str) or not system_message_suffix.strip()):
+        raise ValueError("system_message_suffix 必须为非空字符串或 None")
 
     if environment is None and tools is None:
         raise ValueError("请传入 environment 或显式指定 tools")
@@ -79,7 +83,13 @@ async def execute(*, instruction: str, model: dict,
         )
     expected_names = set(selected) if by_name else None
     tool_specs = load_tools("openhands", selected, executor=executor) if by_name else list(selected)
-    agent = Agent(llm=llm, tools=tool_specs, tool_concurrency_limit=1, include_default_tools=[])
+    agent_context = None
+    if system_message_suffix is not None:
+        agent_context = AgentContext(
+            system_message_suffix=system_message_suffix, current_datetime=None,
+        )
+    agent = Agent(llm=llm, tools=tool_specs, tool_concurrency_limit=1,
+                  include_default_tools=[], agent_context=agent_context)
     result = AgentResult(final_response="", finish_reason="error", model_parameters={
         "max_output_tokens": llm.max_output_tokens,
         "reasoning_effort": llm.reasoning_effort,

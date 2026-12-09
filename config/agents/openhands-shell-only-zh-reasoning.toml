@@ -1,0 +1,20 @@
+[model]
+model = "deepseek/deepseek-flash"
+base_url = "https://uniapi.thingo.com.cn/v1"
+api_key_env = "THINGO_UNI_API_KEY"
+timeout = 120
+num_retries = 0
+max_output_tokens = 32768
+reasoning_effort = "high"
+
+[agent]
+runner = "harness.openhands.runner:execute"
+recorder = "agent_session_analyzer:OpenHandsRecorder"
+cost_tracking = true
+max_iterations = 100
+tool_timeout_sec = 120
+max_output_chars = 20000
+tools = ["terminal", "think", "finish"]
+system_message_suffix = """
+请使用简体中文进行推理，并用简体中文撰写工具调用之外的中间说明。代码、公式、命令、文件路径、工作表名和字段名保留原样。工具调用遵循工具接口要求，不受上述语言限制。最终答案使用题目所用的语言；如果题目明确指定了答复语言，以题目要求为准。此规则只约束语言，不改变任务要求或交付格式，也不要求额外输出推理。
+"""
