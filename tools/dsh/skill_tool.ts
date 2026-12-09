@@ -4,6 +4,12 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 export const name = 'registry-tools'
 export const inject = ['tools']
 
+class ToolReportedError extends Error {}
+
+function registryHttpError(status: number, message: string): Error {
+    return status >= 400 && status < 500 ? new ToolReportedError(message) : new Error(message)
+}
+
 export function apply(ctx: Context) {
     const registryTools = ['search_skills', 'load_skill', 'load_resource', 'execute_resource']
     const supported = [...registryTools, 'terminal', 'read_file', 'write_file']
@@ -52,6 +58,7 @@ export function apply(ctx: Context) {
         try {
             return await invokeRequest(tool, args, requestSignal)
         } catch (error) {
+            if (error instanceof ToolReportedError) throw error
             // dsh 可能仅序列化 Error.message，因此也将异常原因链
             // 和实际请求取消信号的原因包含在该消息中。
             const details = {
@@ -78,7 +85,7 @@ export function apply(ctx: Context) {
             if (typeof result.text !== 'string' || typeof result.is_error !== 'boolean') {
                 throw new Error('工具桥接接口响应无效')
             }
-            if (result.is_error) throw new Error(result.text)
+            if (result.is_error) throw new ToolReportedError(result.text)
             return result.text
         }
 
@@ -101,7 +108,9 @@ export function apply(ctx: Context) {
                 signal,
             })
             const result = await response.text()
-            if (!response.ok) throw new Error(`execute_resource 请求失败，HTTP ${response.status}: ${result}`)
+            if (!response.ok) {
+                throw registryHttpError(response.status, `execute_resource 请求失败，HTTP ${response.status}: ${result}`)
+            }
             return result
         }
         if (tool === 'search_skills') {
@@ -112,13 +121,20 @@ export function apply(ctx: Context) {
                 signal,
             })
             const result = await response.text()
-            if (!response.ok) throw new Error(`search_skills 请求失败，HTTP ${response.status}: ${result}`)
+            if (!response.ok) {
+                throw registryHttpError(response.status, `search_skills 请求失败，HTTP ${response.status}: ${result}`)
+            }
             return result
         }
         url.searchParams.set('skill_name', args.name)
         if (tool === 'load_resource') url.searchParams.set('relative_path', args.relative_path)
         const response = await fetch(url, { signal })
-        if (!response.ok) throw new Error(`注册中心请求失败，HTTP ${response.status}`)
+        if (!response.ok) {
+            const status = response.status
+            const message = `注册中心请求失败，HTTP ${status}`
+            const detail = status >= 400 && status < 500 ? await response.text() : ''
+            throw registryHttpError(status, detail ? `${message}: ${detail}` : message)
+        }
         return JSON.stringify(await response.json())
     }
 
