@@ -1,12 +1,14 @@
 import asyncio
 import json
 from pathlib import Path
+import tomllib
 
 from dotenv import load_dotenv
 
 load_dotenv()
 
 from harness.runner import create_run_directory, run_agent
+from harness.model_config import require_sampling
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -14,15 +16,11 @@ DS_HOME = str(PROJECT_ROOT / "config" / "dsh")
 WORKSPACE_ROOT = str(PROJECT_ROOT / "workspace")
 OUTPUT_ROOT = PROJECT_ROOT / "logs" / "harness" / "dsh"
 
-MODEL={
-    "provider": "deepseek-official",
-    "model": "qwen3.8-max-0902",
-    "base_url": "https://uniapi.thingo.com.cn/v1",
-    "api_key_env": "THINGO_UNI_API_KEY",
-    "max_tokens": 8192,
-}
+AGENT_CONFIG = PROJECT_ROOT / "config" / "agents" / "dsh.toml"
 
 def run_task(task, exposed_skills: list[str] | None = None, *, tools=None, cost_tracking: bool = True):
+    model = tomllib.loads(AGENT_CONFIG.read_text(encoding="utf-8-sig"))["model"]
+    require_sampling(model, "max_tokens")
     Path(WORKSPACE_ROOT).mkdir(parents=True, exist_ok=True)
     output_dir = create_run_directory(OUTPUT_ROOT)
     print("运行目录：", output_dir)
@@ -30,7 +28,7 @@ def run_task(task, exposed_skills: list[str] | None = None, *, tools=None, cost_
         runner="harness.dsh.runner:execute",
         recorder="agent_session_analyzer:DshRecorder",
         instruction=task,
-        model=MODEL,
+        model=model,
         settings={"dsh_home": DS_HOME, "profile": "sdk-minimal", "env": {
             "EXPOSED_SKILLS": json.dumps(exposed_skills or [], ensure_ascii=False),
         }, "cost_tracking": cost_tracking},

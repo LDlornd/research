@@ -12,6 +12,7 @@ from uuid import uuid4
 from harness.base import AgentResult, task_prompt
 from harness.diagnostics import RunDiagnostics
 from harness.dsh.console import DshConsole
+from harness.model_config import require_sampling
 from tools.loader import REGISTRY_TOOLS, load_tools, validate_tools
 from utils.json_io import append_jsonl, redact, write_json
 
@@ -55,6 +56,7 @@ async def execute(*, instruction: str, model: dict,
     deadline = time.monotonic() + budget if budget is not None else float("inf")
     selected = validate_tools(list(REGISTRY_TOOLS) if tools is None else tools)
     model_options = dict(model)
+    model_parameters = require_sampling(model_options, "max_tokens")
     key_name = model_options.pop("api_key_env")
     key = os.environ[key_name]
     if not key:
@@ -73,7 +75,8 @@ async def execute(*, instruction: str, model: dict,
 
     options.setdefault("dsh_home", str(Path(__file__).resolve().parents[2] / "config" / "dsh"))
     options.setdefault("profile", "sdk-minimal")
-    result = AgentResult(final_response="", finish_reason="error", tool_calls=None)
+    result = AgentResult(final_response="", finish_reason="error", tool_calls=None,
+                         model_parameters=model_parameters)
     session_id = "session-" + uuid4().hex
     starting = running = failing = None
     harness = bridge = operations = None

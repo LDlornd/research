@@ -4,8 +4,8 @@ provider = "deepseek-official"
 model = "qwen3.8-max-0902"
 base_url = "https://uniapi.thingo.com.cn/v1"
 api_key_env = "THINGO_UNI_API_KEY"
-# max_tokens = 8192
-# reasoning_effort = "high"
+max_tokens = 32768
+reasoning_effort = "high"
 
 [agent]
 runner = "harness.dsh.runner:execute"

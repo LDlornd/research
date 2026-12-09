@@ -24,3 +24,4 @@ class AgentResult:
     # 独立调用方使用绝对路径；评估流程也接受相对于试验目录的路径，
     # 并保存为可迁移的相对引用。
     trace_path: str | None = None
+    model_parameters: dict[str, Any] = field(default_factory=dict)

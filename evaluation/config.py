@@ -6,6 +6,7 @@ import tomllib
 
 from datasets.package import read_package
 from tools.loader import validate_tools
+from harness.model_config import require_sampling
 from harness.runner import load_function
 
 
@@ -132,6 +133,11 @@ def load_config(*, dataset: Path, environment: Path, agent: Path,
         raise ValueError("model.api_key_env 必须指定环境变量名称")
     agent = config.setdefault("agent", {})
     function_reference(agent.get("runner"), "agent.runner")
+    match agent["runner"]:
+        case "harness.dsh.runner:execute":
+            require_sampling(model, "max_tokens")
+        case "harness.openhands.runner:execute":
+            require_sampling(model, "max_output_tokens")
     if "recorder" in agent:
         function_reference(agent["recorder"], "agent.recorder")
     if "tools" in agent:

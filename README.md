@@ -122,7 +122,7 @@ tools = ["search_skills", "load_skill", "load_resource", "execute_resource", "te
 
 两种 harness 使用各自 SDK 的模型参数和运行选项。dsh 配置保留 `provider = "deepseek-official"`、`model = "deepseek-v4-flash"` 和 `profile = "sdk-minimal"` 等原生字段，不接受 OpenHands 的 `max_iterations`。更换 harness 时，请从相应的配置文件开始修改。
 
-**这些 TOML 由实验入口读取。** 独立 `run_task()` 的模型配置目前写在 `harness/openhands/main.py` 和 `harness/dsh/main.py` 中；修改 TOML 不会改变独立入口的模型。
+正式实验和两个独立 `run_task()` 入口都从对应的 Agent TOML 读取模型配置。输出预算（dsh 的 `max_tokens` 或 OpenHands 的 `max_output_tokens`）和 `reasoning_effort` 必须显式设置。每次运行在 `result.json` 的 `model_parameters` 中记录 SDK 设置；实际 HTTP 请求体以单独的请求核对为准。
 
 ## 4. 先运行一个 harness 任务
 

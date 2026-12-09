@@ -10,6 +10,7 @@ import time
 from environment.base import Environment
 from harness.base import AgentResult, task_prompt
 from harness.diagnostics import RunDiagnostics
+from harness.model_config import require_sampling
 from utils.json_io import append_jsonl, redact, write_json
 
 
@@ -32,6 +33,7 @@ async def execute(*, instruction: str, model: dict,
     timeout_sec=None 禁用智能体总时限，其覆盖值由公共入口解析。
     系统提示词使用 SDK 默认值。
     """
+    require_sampling(model, "max_output_tokens")
     from openhands.sdk import Agent, Conversation, LLM
     from openhands.sdk.tool import Tool
     from tools.loader import ENVIRONMENT_TOOLS, load_tools
@@ -78,7 +80,10 @@ async def execute(*, instruction: str, model: dict,
     expected_names = set(selected) if by_name else None
     tool_specs = load_tools("openhands", selected, executor=executor) if by_name else list(selected)
     agent = Agent(llm=llm, tools=tool_specs, tool_concurrency_limit=1, include_default_tools=[])
-    result = AgentResult(final_response="", finish_reason="error")
+    result = AgentResult(final_response="", finish_reason="error", model_parameters={
+        "max_output_tokens": llm.max_output_tokens,
+        "reasoning_effort": llm.reasoning_effort,
+    })
     diagnostics = RunDiagnostics(agent_dir, sanitize=lambda value: redact(value, key))
     error_codes = []
     calls_by_tool = Counter()

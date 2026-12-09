@@ -5,6 +5,8 @@ base_url = "https://uniapi.thingo.com.cn/v1"
 api_key_env = "THINGO_UNI_API_KEY"
 timeout = 120
 num_retries = 0
+max_output_tokens = 32768
+reasoning_effort = "high"
 
 [agent]
 runner = "harness.openhands.runner:execute"
