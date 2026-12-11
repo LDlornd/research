@@ -15,6 +15,8 @@ from utils.json_io import append_jsonl
 class OperationResult:
     text: str
     is_error: bool = False
+    call_index: int | None = None
+    truncated_fields: tuple[str, ...] = ()
 
 
 _FILE_PROGRAM = '''
@@ -134,11 +136,12 @@ class EnvironmentOperations:
                 }
             append_jsonl(self.log_path, {"type": "result", "index": call_index,
                                        "tool_name": tool_name, **raw})
-            for field in ("stdout", "stderr"):
-                if len(raw[field]) > self.output_chars:
-                    raw[field] = (raw[field][:self.output_chars]
-                                  + "\n[输出已截断，完整输出已保存至 tool-calls.jsonl]")
-            return OperationResult(json.dumps(raw, ensure_ascii=False), not result.success)
+            truncated = tuple(field for field in ("stdout", "stderr") if len(raw[field]) > self.output_chars)
+            for field in truncated:
+                raw[field] = (raw[field][:self.output_chars]
+                              + "\n[输出已截断，完整输出已保存至 tool-calls.jsonl]")
+            return OperationResult(json.dumps(raw, ensure_ascii=False), not result.success,
+                                   call_index=call_index, truncated_fields=truncated)
         except ValueError as exc:
             if not resource:
                 self.failure = exc
@@ -147,7 +150,7 @@ class EnvironmentOperations:
             raw = {"error": str(exc)}
             append_jsonl(self.log_path, {"type": "result", "index": call_index,
                                        "tool_name": tool_name, **raw})
-            return OperationResult(json.dumps(raw, ensure_ascii=False), True)
+            return OperationResult(json.dumps(raw, ensure_ascii=False), True, call_index=call_index)
         except Exception as exc:
             self.failure = exc
             raise

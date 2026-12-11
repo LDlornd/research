@@ -5,11 +5,12 @@ from pathlib import Path
 import threading
 from typing import ClassVar
 
-from openhands.sdk import Action, Observation, ToolDefinition
+from openhands.sdk import Action, ToolDefinition
 from openhands.sdk.tool import ToolExecutor
 from pydantic import Field
 
 from tools.environment import EnvironmentOperations
+from tools.openhands.observation import EnvironmentObservation
 
 
 class ShellAction(Action):
@@ -18,7 +19,7 @@ class ShellAction(Action):
     timeout_sec: float = Field(default=120, gt=0, allow_inf_nan=False)
 
 
-class ShellObservation(Observation):
+class ShellObservation(EnvironmentObservation):
     """SDK 的 kind 判别器所需的具体输出模式。"""
 
 
@@ -61,7 +62,10 @@ class ShellExecutor(ToolExecutor[ShellAction, ShellObservation]):
                     action.command, cwd=action.cwd, timeout_sec=action.timeout_sec,
                     tool_name=tool_name, arguments=arguments,
                 )
-            return ShellObservation.from_text(result.text, is_error=result.is_error)
+            return ShellObservation.from_text(
+                result.text, is_error=result.is_error,
+                environment_call_index=result.call_index, truncated_fields=result.truncated_fields,
+            )
         finally:
             self._tasks.discard(task)
 

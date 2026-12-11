@@ -108,6 +108,28 @@ compression_interval = 3
 
 该命令读取现有模型配置和凭据，调用真实 API，会产生费用；结果汇总在 `summary.json`。
 
+### 长输出关联验证
+
+环境执行结果在截断前写入 `tool-calls.jsonl`，SDK 观测额外保存
+`environment_call_index` 和 `truncated_fields`，但模型可见正文保持原有格式。
+runner 在同一日志追加 `type="link"` 记录，关联 `tool_call_id`、index 和工具名。
+压缩器只在准备摘要输入时按关联恢复完整观测，不改变 SDK 原事件或主模型的输出限制。
+关联缺失、index 错配或工具名冲突会报错，不退回截断正文。档案按追加日志建立字节位置索引，
+不在内存中缓存全部输出；每次运行使用独立输出目录。
+
+```bash
+.venv/bin/python scripts/trigger_feasibility/openhands_probe.py \
+  --long-output --output-dir tmp/openhands-long-output-001
+```
+
+该验证复用 `LocalEnvironment` 和正式环境工具通道，不需要 Docker。
+模型只能调用无参数的订单工具，工具实际执行预定的本地文件读取，不开放任意宿主命令。
+A003 的金额和随机标记位于长输出中段，stdout 仅显示前 1024 字符。
+脚本核对完整归档、相邻订单关联、摘要请求中的完整原文，以及最终 14000 分的答案。
+另外在日志副本上删除关联，并检查 index 错配，两项失败检查均不额外调用 API。
+`summary.json` 记录检查结果、调用 ID、index、标记位置和错误说明，
+`missing-link.jsonl` 保留删除关联后的副本，原日志不改动。
+
 ## dsh 的工具筛选
 
 dsh 适配器复用现有 registry.patch.yml 禁用 persistent-bash/persistent-pwsh，通过子进程

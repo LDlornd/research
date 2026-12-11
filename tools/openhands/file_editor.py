@@ -2,11 +2,12 @@
 
 from typing import ClassVar
 
-from openhands.sdk import Action, Observation, ToolDefinition
+from openhands.sdk import Action, ToolDefinition
 from openhands.sdk.tool import ToolExecutor
 from pydantic import Field
 
 from tools.environment import file_command
+from tools.openhands.observation import EnvironmentObservation
 from .terminal import ShellAction
 
 
@@ -28,7 +29,7 @@ class ReplaceTextAction(Action):
     expected_occurrences: int = Field(default=1, ge=1, description="Require exactly this many matches before writing")
 
 
-class FileObservation(Observation):
+class FileObservation(EnvironmentObservation):
     """使用与 shell 工具相同的限制显示命令结果。"""
 
 
@@ -50,7 +51,11 @@ class FileExecutor(ToolExecutor):
             ShellAction(command=command, timeout_sec=self.channel.timeout),
             conversation, tool_name=self.operation, arguments=arguments,
         )
-        return FileObservation.from_text(observation.text, is_error=observation.is_error)
+        return FileObservation.from_text(
+            observation.text, is_error=observation.is_error,
+            environment_call_index=observation.environment_call_index,
+            truncated_fields=observation.truncated_fields,
+        )
 
     def interrupt(self) -> None:
         # 仅含文件操作的工具集也需要取消共用的环境 I/O。

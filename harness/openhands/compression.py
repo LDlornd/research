@@ -10,11 +10,26 @@ from openhands.sdk.llm import LLM, LLMResponse, Message, TextContent
 from pydantic import Field, PrivateAttr
 
 from compression.summarize import CompressionResult, asummarize_history, summarize_history
+from tools.openhands.observation import EnvironmentObservation
+from tools.output_archive import OutputArchive, OutputAssociationError
 
 
-def history_messages(view: View) -> list[dict]:
+def history_messages(view: View, output_archive: OutputArchive | None = None) -> list[dict]:
+    """仅在压缩输入中恢复截断观测，不修改 SDK 事件或主模型观测。"""
+    events = view.events
+    for index, event in enumerate(view.events):
+        if (isinstance(event, ObservationEvent)
+                and isinstance(event.observation, EnvironmentObservation)
+                and event.observation.truncated_fields):
+            if output_archive is None:
+                raise OutputAssociationError(f"截断观测未绑定完整输出档案：{event.tool_call_id}")
+            full_text = output_archive.read(event.tool_call_id, event.observation.environment_call_index)
+            observation = event.observation.model_copy(update={"content": [TextContent(text=full_text)]})
+            if events is view.events:
+                events = list(view.events)
+            events[index] = event.model_copy(update={"observation": observation})
     return [message.model_dump(mode="json", exclude_none=True)
-            for message in LLMConvertibleEvent.events_to_messages(view.events)]
+            for message in LLMConvertibleEvent.events_to_messages(events)]
 
 
 def _messages(messages: list[dict[str, str]]) -> list[Message]:
@@ -71,6 +86,10 @@ class FixedIntervalCondenser(CondenserBase):
     interval: int = Field(gt=0, strict=True)
     _steps: MainStepCounter = PrivateAttr(default_factory=MainStepCounter)
     _last: int = PrivateAttr(default=0)
+    _output_archive: OutputArchive | None = PrivateAttr(default=None)
+
+    def bind_output_archive(self, archive: OutputArchive) -> None:
+        self._output_archive = archive
 
     def observe(self, event: Event) -> None:
         self._steps.observe(event)
@@ -106,7 +125,7 @@ class FixedIntervalCondenser(CondenserBase):
         if not self._due():
             return view
         result = summarize_history(
-            history_messages(view), task=self.task, generate=self._generate,
+            history_messages(view, self._output_archive), task=self.task, generate=self._generate,
         )
         return self._condensation(view, result)
 
@@ -114,6 +133,6 @@ class FixedIntervalCondenser(CondenserBase):
         if not self._due():
             return view
         result = await asummarize_history(
-            history_messages(view), task=self.task, generate=self._agenerate,
+            history_messages(view, self._output_archive), task=self.task, generate=self._agenerate,
         )
         return self._condensation(view, result)

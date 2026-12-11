@@ -12,6 +12,7 @@ from harness.base import AgentResult, task_prompt
 from harness.diagnostics import RunDiagnostics
 from harness.model_config import require_sampling
 from utils.json_io import append_jsonl, redact, write_json
+from tools.output_archive import OutputArchive
 
 
 async def execute(*, instruction: str, model: dict,
@@ -39,6 +40,8 @@ async def execute(*, instruction: str, model: dict,
     require_sampling(model, "max_output_tokens")
     from openhands.sdk import Agent, AgentContext, Conversation, LLM
     from openhands.sdk.tool import Tool
+    from openhands.sdk.event import ObservationEvent
+    from tools.openhands.observation import EnvironmentObservation
     from tools.loader import ENVIRONMENT_TOOLS, load_tools
 
     # SDK 会话参数和本地 shell 限制缺少这些值校验。
@@ -75,6 +78,7 @@ async def execute(*, instruction: str, model: dict,
     agent_dir = Path(output_dir) if output_dir is not None else None
     if agent_dir is not None:
         agent_dir.mkdir(parents=True, exist_ok=True)
+    output_archive = OutputArchive(agent_dir / "tool-calls.jsonl") if agent_dir is not None else None
     budget = timeout_sec
     executor = None
     if environment is not None:
@@ -103,6 +107,8 @@ async def execute(*, instruction: str, model: dict,
         condenser = FixedIntervalCondenser(
             llm=LLM(**summary_model, api_key=key), task=prompt, interval=compression_interval,
         )
+        if output_archive is not None:
+            condenser.bind_output_archive(output_archive)
         agent_options["condenser"] = condenser
     agent = Agent(llm=llm, tools=tool_specs, tool_concurrency_limit=1,
                   include_default_tools=[], agent_context=agent_context, **agent_options)
@@ -136,6 +142,12 @@ async def execute(*, instruction: str, model: dict,
                 write_json(agent_dir / "tools.json", redact(tool_snapshot, key))
 
     def on_event(event):
+        if (output_archive is not None and isinstance(event, ObservationEvent)
+                and isinstance(event.observation, EnvironmentObservation)
+                and event.observation.environment_call_index is not None):
+            output_archive.link(
+                event.tool_call_id, event.observation.environment_call_index, event.tool_name,
+            )
         if condenser is not None:
             condenser.observe(event)
         if type(event).__name__ == "SystemPromptEvent":

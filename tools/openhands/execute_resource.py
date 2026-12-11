@@ -60,7 +60,11 @@ class ExecuteResourceExecutor(
     ) -> RegistryObservation:
         if self.channel is not None:
             observation = self.channel.run_resource(action, conversation)
-            return RegistryObservation.from_text(observation.text, is_error=observation.is_error)
+            return RegistryObservation.from_text(
+                observation.text, is_error=observation.is_error,
+                environment_call_index=observation.environment_call_index,
+                truncated_fields=observation.truncated_fields,
+            )
 
         body = {
             "skill_name": action.skill_name,
