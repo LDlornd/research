@@ -23,7 +23,8 @@ async def execute(*, instruction: str, model: dict,
                     recorder=None, max_iterations: int = 500,
                     tool_timeout_sec: float = 120,
                     max_output_chars: int = 20000,
-                    system_message_suffix: str | None = None) -> AgentResult:
+                    system_message_suffix: str | None = None,
+                    compression_interval: int | None = None) -> AgentResult:
     """执行任务，不依赖数据集或评估上下文。
 
     tools 为显式指定的共用工具名称列表；传入 environment 可将环境工具
@@ -33,6 +34,7 @@ async def execute(*, instruction: str, model: dict,
     默认流程使用 SDK 的 arun()。output_dir 启用原生事件和结果产物；
     timeout_sec=None 禁用智能体总时限，其覆盖值由公共入口解析。
     系统提示词保留 SDK 默认内容；system_message_suffix 可追加实验专用提示。
+    compression_interval 为正整数时启用固定主模型步数压缩；None 保留 SDK 默认配置。
     """
     require_sampling(model, "max_output_tokens")
     from openhands.sdk import Agent, AgentContext, Conversation, LLM
@@ -49,6 +51,9 @@ async def execute(*, instruction: str, model: dict,
     if system_message_suffix is not None and (
             not isinstance(system_message_suffix, str) or not system_message_suffix.strip()):
         raise ValueError("system_message_suffix 必须为非空字符串或 None")
+    if compression_interval is not None and (
+            type(compression_interval) is not int or compression_interval < 1):
+        raise ValueError("compression_interval 必须为正整数或 None")
 
     if environment is None and tools is None:
         raise ValueError("请传入 environment 或显式指定 tools")
@@ -88,8 +93,19 @@ async def execute(*, instruction: str, model: dict,
         agent_context = AgentContext(
             system_message_suffix=system_message_suffix, current_datetime=None,
         )
+    prompt = task_prompt(instruction, skill_catalog)
+    condenser = None
+    agent_options = {}
+    if compression_interval is not None:
+        from harness.openhands.compression import FixedIntervalCondenser
+
+        summary_model = {**model_kwargs, "usage_id": "compression"}
+        condenser = FixedIntervalCondenser(
+            llm=LLM(**summary_model, api_key=key), task=prompt, interval=compression_interval,
+        )
+        agent_options["condenser"] = condenser
     agent = Agent(llm=llm, tools=tool_specs, tool_concurrency_limit=1,
-                  include_default_tools=[], agent_context=agent_context)
+                  include_default_tools=[], agent_context=agent_context, **agent_options)
     result = AgentResult(final_response="", finish_reason="error", model_parameters={
         "max_output_tokens": llm.max_output_tokens,
         "reasoning_effort": llm.reasoning_effort,
@@ -120,6 +136,8 @@ async def execute(*, instruction: str, model: dict,
                 write_json(agent_dir / "tools.json", redact(tool_snapshot, key))
 
     def on_event(event):
+        if condenser is not None:
+            condenser.observe(event)
         if type(event).__name__ == "SystemPromptEvent":
             check_tools()
         raw = event.model_dump(mode="json")
@@ -155,7 +173,6 @@ async def execute(*, instruction: str, model: dict,
         "agent": agent, "workspace": workspace, "callbacks": [on_event],
         "max_iteration_per_run": max_iterations,
     }
-    prompt = task_prompt(instruction, skill_catalog)
     if recorder is None:
         conversation_kwargs["visualizer"] = None
         conversation = Conversation(**conversation_kwargs)

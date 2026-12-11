@@ -77,6 +77,37 @@ shell/文件工具仍通过原事件循环调用 environment.execute，共用预
 未传 environment 时，execute_resource 保持原有服务端执行方式。
 本地 finish 保留 SDK 1.53.0 识别的 finish 名称；未启用依赖 SDK FinishAction 类型的 critic 扩展。
 
+## 固定步历史压缩
+
+OpenHands runner 可通过 `[agent]` 或 `run_agent(settings=...)` 设置：
+
+```toml
+[agent]
+compression_interval = 3
+```
+
+省略该参数时保留 SDK 默认 condenser；设置正整数后，每完成对应数量的主模型决策步，
+就在下一次主请求前提交一次原生 `Condensation`。同一响应的所有工具结果到齐后算一步，
+无工具的 agent 消息也算一步，压缩请求不参与主步计数。但压缩仍占 SDK iteration，
+因此 `max_iterations` 继续表示原生迭代预算，不是主模型步数预算。
+
+`compression/summarize.py` 提供同步、异步摘要入口，共用提示词和结果检查，不依赖 SDK。
+`harness/openhands/compression.py` 负责计步、消息转换和原生提交；保留系统与用户消息，
+替换历史 agent 输出、工具观测及旧摘要，不删除 SDK 原始事件。
+摘要模型沿用主模型配置和输出上限，使用独立 LLM 实例与 `usage_id="compression"`，
+由现有 recorder 自动记录请求、用量及压缩事件。`AgentResult.usage` 原有模型用量字段
+仍只表示主模型用量；摘要调用可在标准 trace 中区分，启用费用统计时也会导入账本。
+
+订单验证使用正式入口，输出 `result.json`、`events.jsonl`、`tools.json` 和 `trace/`，
+不再自行安装遥测回调或另存一套请求日志：
+
+```bash
+.venv/bin/python scripts/trigger_feasibility/openhands_probe.py \
+  --output-dir tmp/openhands-runner-orders-001
+```
+
+该命令读取现有模型配置和凭据，调用真实 API，会产生费用；结果汇总在 `summary.json`。
+
 ## dsh 的工具筛选
 
 dsh 适配器复用现有 registry.patch.yml 禁用 persistent-bash/persistent-pwsh，通过子进程
