@@ -130,6 +130,55 @@ A003 的金额和随机标记位于长输出中段，stdout 仅显示前 1024 �
 `summary.json` 记录检查结果、调用 ID、index、标记位置和错误说明，
 `missing-link.jsonl` 保留删除关联后的副本，原日志不改动。
 
+### token 增量与边界计数
+
+在 `[agent]` 或 `run_agent(settings=...)` 设置 `record_context_tokens = true`，
+即可把计数记录追加到现有 `events.jsonl`；默认关闭，不改变 `AgentResult` 的语义。
+本轮支持原生工具调用的文本 chat 请求，不估算图片或 Responses API。
+
+`harness/context_tokens.py` 使用固定 `gpt-4 / cl100k_base` 参考计数，
+计入 system、消息包装和实际工具 schema，并记录库版本与 `estimate=true`。
+这不是 DeepSeek 的精确 tokenizer，也不替代 API usage；计数失败明确报错，不补零。
+更换目标 tokenizer 时应一起更新计数函数与元数据，并重新计算，不能混合两种口径。
+
+`harness/openhands/token_context.py` 包装原生 condenser，主步骤与固定间隔触发共用计步逻辑。
+记录四种上下文：主请求前、压缩前、恢复原文后的实际摘要请求，以及终止后的完整上下文。
+终止快照包含最后一次主响应，但不额外发送模型请求。压缩后的第一个主请求关联原生压缩 ID，
+主请求和摘要请求则分别通过响应 ID 对应标准 trace，不把摘要调用计入主步。
+只有未实际发送的压缩前和终止快照额外保存完整内容，其余从 trace 重算，避免重复保存请求。
+
+```bash
+.venv/bin/python scripts/trigger_feasibility/openhands_probe.py \
+  --token-contexts --output-dir tmp/openhands-token-contexts-001
+```
+
+该命令运行无压缩短订单和带压缩的长输出订单两个任务，预期共 18 次真实 API 调用，
+会产生费用。两者分别写入 `without-compression/` 和 `with-compression/`，
+每个目录仍使用现有 runner 产物布局，根目录的 `summary.json` 汇总验证结果。
+两条轨迹用于核对计数流程，不构成压缩效果对照。
+
+离线检查核对快照哈希、重算计数、原生视图回放、压缩前后边界、长输出隔离和窗口记账；
+实际 API 输入、输出及缓存用量单独保留，未知值仍为 null，不要求与参考计数相等。
+每个窗口保留起止步和 token 数；不足完整间隔的尾段单列，不纳入完整窗口的统计。
+窗口跨过压缩时，另外记录内部压缩缩减量，使局部增长、首尾差和缩减量能够相互核对。
+本轮不选择 μ₀；其校准留到无压缩参考运行阶段，并在方法比较前冻结。
+
+### 离线查看当前验证结果
+
+无需安装或启动已有查看器，可以直接把当前日志生成为单文件 HTML：
+
+```bash
+.venv/bin/python scripts/trigger_feasibility/trace_dashboard.py \
+  --input-dir tmp/openhands-token-contexts-001 \
+  --output tmp/openhands-token-contexts-001/dashboard.html
+```
+
+浏览器打开生成的 `dashboard.html`，即可切换两次运行，查看上下文曲线、压缩边界、
+窗口记账、每次 API 请求用量和消息内容，以及长输出的原文／截断观测／实际摘要输入。
+参考上下文计数和 API 用量分开展示；日志未提供逐消息 token 数，页面不会把请求用量分摊给消息。
+页面只展示已记录结果，不重新调用模型或 tokenizer，也不改原日志。
+全部数据内嵌在 HTML 中，不依赖网络或可视化库；文件包含日志内容，请按原日志的访问范围保存。
+
 ## dsh 的工具筛选
 
 dsh 适配器复用现有 registry.patch.yml 禁用 persistent-bash/persistent-pwsh，通过子进程

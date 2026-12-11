@@ -25,7 +25,8 @@ async def execute(*, instruction: str, model: dict,
                     tool_timeout_sec: float = 120,
                     max_output_chars: int = 20000,
                     system_message_suffix: str | None = None,
-                    compression_interval: int | None = None) -> AgentResult:
+                    compression_interval: int | None = None,
+                    record_context_tokens: bool = False) -> AgentResult:
     """执行任务，不依赖数据集或评估上下文。
 
     tools 为显式指定的共用工具名称列表；传入 environment 可将环境工具
@@ -36,6 +37,7 @@ async def execute(*, instruction: str, model: dict,
     timeout_sec=None 禁用智能体总时限，其覆盖值由公共入口解析。
     系统提示词保留 SDK 默认内容；system_message_suffix 可追加实验专用提示。
     compression_interval 为正整数时启用固定主模型步数压缩；None 保留 SDK 默认配置。
+    record_context_tokens 启用参考 tokenizer 的上下文计数，记录写入现有 events.jsonl。
     """
     require_sampling(model, "max_output_tokens")
     from openhands.sdk import Agent, AgentContext, Conversation, LLM
@@ -57,6 +59,10 @@ async def execute(*, instruction: str, model: dict,
     if compression_interval is not None and (
             type(compression_interval) is not int or compression_interval < 1):
         raise ValueError("compression_interval 必须为正整数或 None")
+    if type(record_context_tokens) is not bool:
+        raise TypeError("record_context_tokens 必须为布尔值")
+    if record_context_tokens and output_dir is None:
+        raise ValueError("record_context_tokens 需要 output_dir 保存可重算记录")
 
     if environment is None and tools is None:
         raise ValueError("请传入 environment 或显式指定 tools")
@@ -110,6 +116,15 @@ async def execute(*, instruction: str, model: dict,
         if output_archive is not None:
             condenser.bind_output_archive(output_archive)
         agent_options["condenser"] = condenser
+    token_meter = None
+    if record_context_tokens:
+        from harness.openhands.token_context import TokenContextCondenser
+
+        token_meter = TokenContextCondenser(delegate=condenser)
+        token_meter.configure(agent_dir / "events.jsonl", model["model"], lambda value: redact(value, key))
+        if condenser is not None:
+            condenser.bind_token_recorder(token_meter)
+        agent_options["condenser"] = token_meter
     agent = Agent(llm=llm, tools=tool_specs, tool_concurrency_limit=1,
                   include_default_tools=[], agent_context=agent_context, **agent_options)
     result = AgentResult(final_response="", finish_reason="error", model_parameters={
@@ -150,8 +165,12 @@ async def execute(*, instruction: str, model: dict,
             )
         if condenser is not None:
             condenser.observe(event)
+        if token_meter is not None:
+            token_meter.observe(event)
         if type(event).__name__ == "SystemPromptEvent":
             check_tools()
+            if token_meter is not None:
+                token_meter.bind_tools(agent.tools_map.values())
         raw = event.model_dump(mode="json")
         # SDK 事件有助于分析；即使服务提供方将注入的凭据
         # 嵌入异常信息，也必须将其脱敏。
@@ -230,6 +249,9 @@ async def execute(*, instruction: str, model: dict,
         with diagnostics.stage("executor.drain"):
             if executor is not None:
                 await executor.drain()
+        with diagnostics.stage("token_context.final"):
+            if token_meter is not None:
+                token_meter.finish(conversation.state.view, conversation.agent.llm)
         with diagnostics.stage("metrics"):
             metrics = llm.metrics
             tokens = metrics.accumulated_token_usage.model_dump(mode="json") if metrics.token_usages else None

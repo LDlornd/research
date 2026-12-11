@@ -1,5 +1,6 @@
 """按主模型响应计步，通过 SDK Condensation 提交共享模块生成的摘要。"""
 
+from typing import Any
 from openhands.sdk.context.condenser.base import CondenserBase
 from openhands.sdk.context.view import View
 from openhands.sdk.event import ActionEvent, Condensation, MessageEvent, ObservationEvent
@@ -87,6 +88,10 @@ class FixedIntervalCondenser(CondenserBase):
     _steps: MainStepCounter = PrivateAttr(default_factory=MainStepCounter)
     _last: int = PrivateAttr(default=0)
     _output_archive: OutputArchive | None = PrivateAttr(default=None)
+    _token_recorder: Any = PrivateAttr(default=None)
+
+    def bind_token_recorder(self, recorder) -> None:
+        self._token_recorder = recorder
 
     def bind_output_archive(self, archive: OutputArchive) -> None:
         self._output_archive = archive
@@ -99,12 +104,18 @@ class FixedIntervalCondenser(CondenserBase):
 
     def _generate(self, messages: list[dict[str, str]]) -> CompressionResult:
         sdk_messages = _messages(messages)
+        measurement = self._token_recorder.compression_input(sdk_messages, self.llm) if self._token_recorder else None
         result = _result(self.llm.generate(messages=sdk_messages, store=False))
+        if measurement is not None:
+            self._token_recorder.link_response(measurement, result.request_id, "compression")
         return result
 
     async def _agenerate(self, messages: list[dict[str, str]]) -> CompressionResult:
         sdk_messages = _messages(messages)
+        measurement = self._token_recorder.compression_input(sdk_messages, self.llm) if self._token_recorder else None
         result = _result(await self.llm.agenerate(messages=sdk_messages, store=False))
+        if measurement is not None:
+            self._token_recorder.link_response(measurement, result.request_id, "compression")
         return result
 
     def _condensation(self, view: View, result: CompressionResult) -> Condensation:
