@@ -59,6 +59,10 @@ def summarize(rows: list[dict], conditions: list[str], tasks: int, repeats: int)
             "mean_reward_scored": mean(row["reward"] for row in scored) if scored else None,
             "stage_durations_sec": _summarize_stage_durations(selected),
         }
+        eligible = [row["metrics"]["long_horizon_eligible"] for row in scored
+                    if (row.get("metrics") or {}).get("long_horizon_eligible") is not None]
+        if eligible:
+            groups[condition]["long_horizon_eligible_trials"] = sum(eligible)
     paired = {}
     for row in rows:
         if row["reward"] is not None:

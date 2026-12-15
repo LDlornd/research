@@ -1,0 +1,5 @@
+[dataset]
+package = "../../data/loca"
+loader = "datasets.loca:load_tasks"
+prepare = "datasets.loca:prepare_task"
+setup = "datasets.loca:setup_environment"

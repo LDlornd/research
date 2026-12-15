@@ -77,11 +77,29 @@ shell/文件工具仍通过原事件循环调用 environment.execute，共用预
 未传 environment 时，execute_resource 保持原有服务端执行方式。
 本地 finish 保留 SDK 1.53.0 识别的 finish 名称；未启用依赖 SDK FinishAction 类型的 critic 扩展。
 
-### 动态工具
+### LOCA 动态工具
 
-通过 `tools_factory` 指定工具工厂，`tools` 设为空列表。
+LOCA 配置使用 `tools=[]` 和 `tools_factory="tools.openhands.loca:create_tools"`。
+环境通过 HTTP 调用固定版本的官方 loca-sandbox；官方服务管理 MCP 与评分，OpenHands
+继续负责模型调用、原生事件、标准 trace 和用量记录。部署与验证见 [LOCA 说明](../../datasets/README.md#loca-128k)。
 工厂在环境 setup 完成后接收当前 trial 的环境、原生 LLM、事件循环、截止时间、工具超时和
 日志路径，返回 SDK Tool 列表、实际名称集合及执行通道。非空静态工具列表与该入口互斥。
+
+工具适配层保留官方函数名、嵌套参数 schema 和完整返回文本，不注入 SDK 的
+`summary/security_risk` 参数，也不经过 shell 输出截断。超限工具消息仅在本会话的
+Chat 序列化处绕过 SDK 的 50,000 字符限制；原始事件与其他会话的序列化规则不变。
+同步执行、异步执行和上下文计数使用同一序列化入口。调用与 SDK 事件仍用
+`tool_call_id` 关联，原生记录器及费用统计继续使用原始 LLM 实例。
+
+`claim_done` 提交官方评分后取消同一响应中尚未执行的工具，并在观测落盘后结束会话；
+普通最终回答在 SDK 正常结束后提交一次评分。达到步数上限或发生执行错误时不补调评分器，
+工具通道故障通过 SDK `pause()` 停止原生循环，向外保留原始异常，不触发下一次模型请求。
+其他数据集的静态工具和结束方式不变。
+
+免费检查从项目根目录执行 `uv run python -m scripts.loca.check`。
+其中 SDK 桥接用例只连接回环地址上的脚本化响应端点，不使用模型账户。检查覆盖字符串与
+文本块两种 Chat content、超过 50,000 字符的完整观测，以及同步记录器路径的传输故障停止。
+
 
 ## 固定步历史压缩
 

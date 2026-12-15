@@ -1,0 +1,7 @@
+output_dir = "../../logs/exp"
+conditions = ["baseline"]
+repeats = 1
+pass_threshold = 1.0
+
+[evaluator]
+function = "datasets.loca:evaluate"

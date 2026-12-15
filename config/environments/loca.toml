@@ -1,0 +1,6 @@
+[environment]
+factory = "datasets.loca:create_environment"
+startup_timeout = 1800
+ready_timeout = 30
+cleanup_timeout = 180
+setup_timeout = 600

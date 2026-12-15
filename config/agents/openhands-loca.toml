@@ -1,0 +1,22 @@
+# 用现有可用模型验证接入；主 backbone 冻结前不作为正式基线。
+[model]
+model = "deepseek/deepseek-flash"
+base_url = "https://uniapi.thingo.com.cn/v1"
+api_mode = "chat"
+api_key_env = "THINGO_UNI_API_KEY"
+timeout = 120
+num_retries = 0
+max_output_tokens = 32768
+reasoning_effort = "high"
+
+[agent]
+runner = "harness.openhands.runner:execute"
+recorder = "agent_session_analyzer:OpenHandsRecorder"
+cost_tracking = true
+max_main_steps = 100
+max_iterations = 200
+tool_timeout_sec = 120
+tools = []
+tools_factory = "tools.openhands.loca:create_tools"
+# 不设 compression_interval，也不挂载上下文计数器，保持 condenser=None。
+record_context_tokens = false
