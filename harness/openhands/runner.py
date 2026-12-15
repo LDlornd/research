@@ -13,6 +13,7 @@ from environment.base import Environment
 from harness.base import AgentResult, task_prompt
 from harness.diagnostics import RunDiagnostics
 from harness.model_config import require_sampling
+from harness.runner import load_function
 from utils.json_io import append_jsonl, redact, write_json
 from tools.output_archive import OutputArchive
 
@@ -92,6 +93,7 @@ async def execute(*, instruction: str, model: dict,
                     max_output_chars: int = 20000,
                     system_message_suffix: str | None = None,
                     compression_interval: int | None = None,
+                    tools_factory: str | None = None,
                     record_context_tokens: bool = False) -> AgentResult:
     """执行任务，不依赖数据集或评估上下文。
 
@@ -105,6 +107,9 @@ async def execute(*, instruction: str, model: dict,
     max_main_steps 在同一响应的工具结果全部返回后截止，独立于 SDK 循环上限。
     compression_interval 为正整数时启用固定主模型步数压缩；None 不启用压缩。
     record_context_tokens 启用参考 tokenizer 的上下文计数，记录写入现有 events.jsonl。
+    tools_factory 显式选择动态工具工厂，返回 (Tool 列表, 名称集合, 执行通道)；
+    与非空 tools 互斥。通道提供 on_event、complete、drain 和失败/终态信息。
+    工厂接收当前原生 llm，可在本会话内绑定消息序列化策略。
     """
     require_sampling(model, "max_output_tokens")
     from openhands.sdk import Agent, AgentContext, Conversation, LLM
@@ -134,12 +139,19 @@ async def execute(*, instruction: str, model: dict,
         raise TypeError("record_context_tokens 必须为布尔值")
     if record_context_tokens and output_dir is None:
         raise ValueError("record_context_tokens 需要 output_dir 保存可重算记录")
+    if tools_factory is not None:
+        if environment is None or output_dir is None:
+            raise ValueError("动态工具需要 environment 和 output_dir")
+        if tools not in (None, []):
+            raise ValueError("tools_factory 与非空 tools 互斥")
+        if not isinstance(tools_factory, str):
+            raise TypeError("tools_factory 必须为 module:function 引用")
 
     if environment is None and tools is None:
         raise ValueError("请传入 environment 或显式指定 tools")
     if environment is not None and output_dir is None:
         raise ValueError("容器运行需要 output_dir 来存放独立工作区")
-    selected = list(ENVIRONMENT_TOOLS) if tools is None else tools
+    selected = ([] if tools_factory is not None else list(ENVIRONMENT_TOOLS)) if tools is None else tools
     if not isinstance(selected, (list, tuple)):
         raise TypeError("tools 必须为工具名称列表或 SDK Tool 定义列表")
     by_name = all(isinstance(tool, str) for tool in selected)
@@ -158,7 +170,16 @@ async def execute(*, instruction: str, model: dict,
     output_archive = OutputArchive(agent_dir / "tool-calls.jsonl") if agent_dir is not None else None
     budget = timeout_sec
     executor = None
-    if environment is not None:
+    if tools_factory is not None:
+        tool_specs, expected_names, executor = load_function(tools_factory)(
+            environment=environment, loop=asyncio.get_running_loop(), llm=llm,
+            deadline=time.monotonic() + budget if budget is not None else float("inf"),
+            timeout=tool_timeout_sec, log_path=agent_dir / "tool-calls.jsonl",
+        )
+        if (not isinstance(tool_specs, list) or not all(isinstance(tool, Tool) for tool in tool_specs)
+                or not isinstance(expected_names, set)):
+            raise TypeError("动态工具工厂必须返回 Tool 列表、名称集合和执行通道")
+    elif environment is not None:
         from tools.openhands.terminal import ShellExecutor
 
         executor = ShellExecutor(
@@ -167,8 +188,9 @@ async def execute(*, instruction: str, model: dict,
             timeout=tool_timeout_sec, output_chars=max_output_chars,
             log_path=agent_dir / "tool-calls.jsonl",
         )
-    expected_names = set(selected) if by_name else None
-    tool_specs = load_tools("openhands", selected, executor=executor) if by_name else list(selected)
+    if tools_factory is None:
+        expected_names = set(selected) if by_name else None
+        tool_specs = load_tools("openhands", selected, executor=executor) if by_name else list(selected)
     agent_context = None
     if system_message_suffix is not None:
         agent_context = AgentContext(
@@ -245,6 +267,7 @@ async def execute(*, instruction: str, model: dict,
         if tool_snapshot is None:
             tool_snapshot = {
                 "configured": selected if by_name else None,
+                "factory": tools_factory,
                 "tools": [{
                     "name": tool.name,
                     "implementation": f"{type(tool).__module__}:{type(tool).__name__}",
@@ -291,11 +314,14 @@ async def execute(*, instruction: str, model: dict,
                 block.get("text", "") for block in raw["llm_message"].get("content", [])
                 if block.get("type") == "text"
             )
+        if tools_factory is not None:
+            executor.on_event(event, conversation)
         if steps is not None:
             steps.observe(event)
-            # 无工具回答按自然结束处理。
+            # 无工具回答和环境主动提交都按自然结束处理。
             if (isinstance(event, ObservationEvent) and steps.completed() >= max_main_steps
-                    and conversation.state.execution_status == ConversationExecutionStatus.RUNNING):
+                    and conversation.state.execution_status == ConversationExecutionStatus.RUNNING
+                    and not (tools_factory is not None and executor.terminal)):
                 limit_reached = True
                 conversation.state.execution_status = ConversationExecutionStatus.FINISHED
 
@@ -339,6 +365,8 @@ async def execute(*, instruction: str, model: dict,
                 raise
             overflow = True
         if executor is not None and executor.failure is not None:
+            if tools_factory is not None:
+                raise executor.failure
             raise RuntimeError("任务容器命令通道失败") from executor.failure
         status = conversation.state.execution_status.value
         if overflow:
@@ -349,11 +377,15 @@ async def execute(*, instruction: str, model: dict,
             result.finish_reason = "max_iterations" if "MaxIterationsReached" in error_codes else status
         if result.finish_reason not in {"finished", "stuck", "max_iterations", "max_main_steps", "context_overflow"}:
             raise RuntimeError(f"OpenHands 已停止，状态：{status}: {error_codes}")
+        if (tools_factory is not None and not executor.terminal
+                and result.finish_reason in {"finished", "max_main_steps", "context_overflow"}):
+            await executor.complete(result.final_response)
     except BaseException as exc:
         # 工具通道失败后，SDK 可能抛出异常或返回暂停状态。
         # 若其他 SDK 异常掩盖了工具错误，优先使用已保存的工具异常。
         tool_failure = executor.failure if executor is not None else None
-        if tool_failure is not None and exc is not tool_failure and exc.__cause__ is not tool_failure:
+        if (tool_failure is not None and exc is not tool_failure
+                and (tools_factory is not None or exc.__cause__ is not tool_failure)):
             diagnostics.remember(tool_failure, "tool")
         diagnostics.remember(exc, "run")
     finally:

@@ -61,7 +61,7 @@ tools 名称列表 → validate_tools → 导入 tools.<harness>.toolset
 tools=["terminal", "read_file", "finish"], environment=env)
 会先创建当前 trial 的 ShellExecutor，再调用公共 load_tools("openhands", tools,
 executor=executor)。工具实例由适配器绑定和注册，模型看到的是稳定工具名称。
-原有 settings 参数仅承载迭代、超时等预算；工具通过单独的 tools 参数传递。
+静态工具仍通过单独的 tools 参数传递；运行时发现的工具使用下述显式工厂入口。
 省略 tools 的旧环境调用保留 shell + 本地 think/finish。
 
 独立调用方也可以使用 tools=load_tools("openhands", selected) 或原有 get_registry_tools()
@@ -76,6 +76,12 @@ shell/文件工具仍通过原事件循环调用 environment.execute，共用预
 需要保留的输出应写在工作目录或明确的任务路径中。
 未传 environment 时，execute_resource 保持原有服务端执行方式。
 本地 finish 保留 SDK 1.53.0 识别的 finish 名称；未启用依赖 SDK FinishAction 类型的 critic 扩展。
+
+### 动态工具
+
+通过 `tools_factory` 指定工具工厂，`tools` 设为空列表。
+工厂在环境 setup 完成后接收当前 trial 的环境、原生 LLM、事件循环、截止时间、工具超时和
+日志路径，返回 SDK Tool 列表、实际名称集合及执行通道。非空静态工具列表与该入口互斥。
 
 ## 固定步历史压缩
 

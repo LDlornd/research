@@ -142,6 +142,10 @@ def load_config(*, dataset: Path, environment: Path, agent: Path,
         function_reference(agent["recorder"], "agent.recorder")
     if "tools" in agent:
         agent["tools"] = validate_tools(agent["tools"])
+    if "tools_factory" in agent:
+        function_reference(agent["tools_factory"], "agent.tools_factory")
+        if agent.get("tools"):
+            raise ValueError("agent.tools_factory 与非空 agent.tools 互斥")
     if "usage" in agent:
         raise ValueError("请删除旧的 agent.usage，并在 [agent] 下设置 cost_tracking = true/false")
     cost_tracking = agent.get("cost_tracking", False)
