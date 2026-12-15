@@ -25,3 +25,6 @@ class AgentResult:
     # 并保存为可迁移的相对引用。
     trace_path: str | None = None
     model_parameters: dict[str, Any] = field(default_factory=dict)
+    main_steps: int | None = None
+    hit_main_step_limit: bool | None = None
+    context_overflow: bool | None = None

@@ -259,7 +259,8 @@ async def _run_trials(config, *, tasks, prepare_task, setup_environment,
                     score = await evaluate(context, agent_result)
                     _score(score)
                     row.update(reward=float(score.reward), metrics=score.metrics,
-                               passed=score.reward >= config["pass_threshold"])
+                               passed=agent_result.context_overflow is not True
+                               and score.reward >= config["pass_threshold"])
             except BaseException as exc:
                 row["status"] = "cancelled" if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)) else "error"
                 row["errors"].append({"stage": stage, "type": type(exc).__name__, "message": redact(str(exc), secret)})

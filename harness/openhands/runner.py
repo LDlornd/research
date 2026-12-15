@@ -2,6 +2,8 @@
 
 import asyncio
 from collections import Counter
+from contextlib import contextmanager
+import json
 import math
 import os
 from pathlib import Path
@@ -15,6 +17,69 @@ from utils.json_io import append_jsonl, redact, write_json
 from tools.output_archive import OutputArchive
 
 
+def _record_http_400(error, path, steps, key):
+    # LiteLLM 可能在外层异常上补一个空的 400 响应，优先取底层的实际响应。
+    seen = set()
+    current = error
+    response = request_id = data = None
+    found = False
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        candidate = getattr(current, "response", None)
+        if getattr(current, "status_code", None) == 400 or getattr(candidate, "status_code", None) == 400:
+            found = True
+            request_id = getattr(current, "request_id", None) or request_id
+            data = getattr(current, "body", None) or data
+            if getattr(candidate, "status_code", None) == 400:
+                request = getattr(candidate, "_request", None)
+                if str(getattr(request, "url", "")) != "https://litellm.ai":
+                    response = candidate
+        current = current.__cause__ or current.__context__
+    if not found:
+        return
+
+    body = None
+    if response is not None:
+        headers = response.headers
+        request_id = headers.get("x-request-id") or headers.get("request-id") or request_id
+        try:
+            body = response.text
+        except RuntimeError:  # 流式响应尚未读取，不能在异常处理时再次发起读取。
+            pass
+        if body:
+            try:
+                data = json.loads(body)
+            except ValueError:
+                pass
+    message = None
+    if isinstance(data, dict):
+        detail = data.get("error", data)
+        request_id = request_id or data.get("request_id")
+        if isinstance(detail, dict):
+            request_id = request_id or detail.get("request_id")
+            message = detail.get("message")
+        elif isinstance(detail, str):
+            message = detail
+    append_jsonl(path, redact({
+        "time": time.time_ns() // 1_000_000, "status_code": 400,
+        "main_step": steps.completed() + 1, "request_id": request_id,
+        "body": body, "message": message or str(error),
+    }, key))
+
+
+def _context_overflow(error: Exception) -> bool:
+    from openhands.sdk.llm.exceptions import is_context_window_exceeded
+
+    # ConversationRunError 保留了原始模型异常。
+    seen = set()
+    while isinstance(error, Exception) and id(error) not in seen:
+        seen.add(id(error))
+        if is_context_window_exceeded(error):
+            return True
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    return False
+
+
 async def execute(*, instruction: str, model: dict,
                     environment: Environment | None = None, tools=None,
                     output_dir: str | Path | None = None,
@@ -22,6 +87,7 @@ async def execute(*, instruction: str, model: dict,
                     timeout_sec: float | None = 900,
                     skill_catalog: list[dict[str, str]] | None = None,
                     recorder=None, max_iterations: int = 500,
+                    max_main_steps: int | None = None,
                     tool_timeout_sec: float = 120,
                     max_output_chars: int = 20000,
                     system_message_suffix: str | None = None,
@@ -36,13 +102,16 @@ async def execute(*, instruction: str, model: dict,
     默认流程使用 SDK 的 arun()。output_dir 启用原生事件和结果产物；
     timeout_sec=None 禁用智能体总时限，其覆盖值由公共入口解析。
     系统提示词保留 SDK 默认内容；system_message_suffix 可追加实验专用提示。
-    compression_interval 为正整数时启用固定主模型步数压缩；None 保留 SDK 默认配置。
+    max_main_steps 在同一响应的工具结果全部返回后截止，独立于 SDK 循环上限。
+    compression_interval 为正整数时启用固定主模型步数压缩；None 不启用压缩。
     record_context_tokens 启用参考 tokenizer 的上下文计数，记录写入现有 events.jsonl。
     """
     require_sampling(model, "max_output_tokens")
     from openhands.sdk import Agent, AgentContext, Conversation, LLM
     from openhands.sdk.tool import Tool
     from openhands.sdk.event import ObservationEvent
+    from openhands.sdk.conversation.state import ConversationExecutionStatus
+    from harness.openhands.compression import MainStepCounter
     from tools.openhands.observation import EnvironmentObservation
     from tools.loader import ENVIRONMENT_TOOLS, load_tools
 
@@ -50,6 +119,8 @@ async def execute(*, instruction: str, model: dict,
     for name, value in (("max_iterations", max_iterations), ("max_output_chars", max_output_chars)):
         if type(value) is not int or value < 1:
             raise ValueError(f"{name} 必须为正整数")
+    if max_main_steps is not None and (type(max_main_steps) is not int or max_main_steps < 1):
+        raise ValueError("max_main_steps 必须为正整数或 None")
     if (isinstance(tool_timeout_sec, bool) or not isinstance(tool_timeout_sec, (int, float))
             or not math.isfinite(tool_timeout_sec) or tool_timeout_sec <= 0):
         raise ValueError("tool_timeout_sec 必须为有限正数")
@@ -105,7 +176,9 @@ async def execute(*, instruction: str, model: dict,
         )
     prompt = task_prompt(instruction, skill_catalog)
     condenser = None
-    agent_options = {}
+    agent_options = {"condenser": None}
+    steps = MainStepCounter() if max_main_steps is not None else None
+    limit_reached = False
     if compression_interval is not None:
         from harness.openhands.compression import FixedIntervalCondenser
 
@@ -132,6 +205,31 @@ async def execute(*, instruction: str, model: dict,
         "reasoning_effort": llm.reasoning_effort,
     })
     diagnostics = RunDiagnostics(agent_dir, sanitize=lambda value: redact(value, key))
+    if agent_dir is not None and steps is not None and llm.api_mode == "chat":
+        # 在 SDK 处理重试和溢出前逐次记录，只绑定本次运行的主模型。
+        transport = llm._transport_call
+        atransport = llm._atransport_call
+
+        @contextmanager
+        def record_errors():
+            try:
+                yield
+            except Exception as exc:
+                with diagnostics.stage("http-errors.jsonl"):
+                    _record_http_400(exc, agent_dir / "http-errors.jsonl", steps, key)
+                raise
+
+        def send(**kwargs):
+            with record_errors():
+                return transport(**kwargs)
+
+        async def asend(**kwargs):
+            with record_errors():
+                return await atransport(**kwargs)
+
+        object.__setattr__(llm, "_transport_call", send)
+        object.__setattr__(llm, "_atransport_call", asend)
+
     error_codes = []
     calls_by_tool = Counter()
     tool_snapshot = None
@@ -157,6 +255,7 @@ async def execute(*, instruction: str, model: dict,
                 write_json(agent_dir / "tools.json", redact(tool_snapshot, key))
 
     def on_event(event):
+        nonlocal limit_reached
         if (output_archive is not None and isinstance(event, ObservationEvent)
                 and isinstance(event.observation, EnvironmentObservation)
                 and event.observation.environment_call_index is not None):
@@ -192,6 +291,13 @@ async def execute(*, instruction: str, model: dict,
                 block.get("text", "") for block in raw["llm_message"].get("content", [])
                 if block.get("type") == "text"
             )
+        if steps is not None:
+            steps.observe(event)
+            # 无工具回答按自然结束处理。
+            if (isinstance(event, ObservationEvent) and steps.completed() >= max_main_steps
+                    and conversation.state.execution_status == ConversationExecutionStatus.RUNNING):
+                limit_reached = True
+                conversation.state.execution_status = ConversationExecutionStatus.FINISHED
 
     if workspace is None:
         if agent_dir is not None:
@@ -225,12 +331,23 @@ async def execute(*, instruction: str, model: dict,
             # 在中断或清理可能失败前，先保存时间预算耗尽的异常。
             result.finish_reason = "timeout"
             raise TimeoutError(f"OpenHands 超过了 {budget} 秒的智能体时间预算")
-        await running
+        overflow = False
+        try:
+            await running
+        except Exception as exc:
+            if steps is None or agent.condenser is not None or not _context_overflow(exc):
+                raise
+            overflow = True
         if executor is not None and executor.failure is not None:
             raise RuntimeError("任务容器命令通道失败") from executor.failure
         status = conversation.state.execution_status.value
-        result.finish_reason = "max_iterations" if "MaxIterationsReached" in error_codes else status
-        if result.finish_reason not in {"finished", "stuck", "max_iterations"}:
+        if overflow:
+            result.finish_reason = "context_overflow"
+        elif limit_reached and status == "finished":
+            result.finish_reason = "max_main_steps"
+        else:
+            result.finish_reason = "max_iterations" if "MaxIterationsReached" in error_codes else status
+        if result.finish_reason not in {"finished", "stuck", "max_iterations", "max_main_steps", "context_overflow"}:
             raise RuntimeError(f"OpenHands 已停止，状态：{status}: {error_codes}")
     except BaseException as exc:
         # 工具通道失败后，SDK 可能抛出异常或返回暂停状态。
@@ -253,6 +370,10 @@ async def execute(*, instruction: str, model: dict,
             if token_meter is not None:
                 token_meter.finish(conversation.state.view, conversation.agent.llm)
         with diagnostics.stage("metrics"):
+            if steps is not None:
+                result.main_steps = steps.completed()
+                result.hit_main_step_limit = result.finish_reason == "max_main_steps"
+                result.context_overflow = result.finish_reason == "context_overflow"
             metrics = llm.metrics
             tokens = metrics.accumulated_token_usage.model_dump(mode="json") if metrics.token_usages else None
             result.usage = {
